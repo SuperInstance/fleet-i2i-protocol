@@ -10,6 +10,7 @@
 # See Cargo.toml.orig for the original contents.
 
 [package]
+rust-version = "1.70"
 edition = "2021"
 name = "fleet-i2i-protocol"
 version = "0.1.0"
@@ -23,6 +24,7 @@ description = "Inter-Agent Interaction protocol — multicast messaging for flee
 readme = false
 license = "MIT"
 repository = "https://github.com/SuperInstance/fleet-i2i-protocol"
+documentation = "https://docs.rs/fleet-i2i-protocol"
 
 [lib]
 name = "fleet_i2i_protocol"
