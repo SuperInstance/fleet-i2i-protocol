@@ -14,19 +14,62 @@ pub enum ParseError {
     MissingMessageId,
     #[error("missing Payload-Type header")]
     MissingPayloadType,
+    #[error("header line without a colon: {0}")]
+    InvalidHeader(String),
+    #[error("repeated header: {0}")]
+    DuplicateHeader(String),
     #[error("invalid address: {0}")]
     InvalidAddress(String),
     #[error("invalid payload type: {0}")]
     InvalidPayloadType(String),
 }
 
-/// Parse a text-format I2I message.
-pub fn parse_message(text: &str) -> Result<I2IMessage, ParseError> {
-    let text = text.trim_start();
-    let mut lines = text.lines();
+/// Undo the `%XX` forms written by `to_text`; any other `%` is kept.
+fn unescape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(i) = rest.find('%') {
+        out.push_str(&rest[..i]);
+        let c = match rest.get(i + 1..i + 3) {
+            Some("25") => Some('%'),
+            Some("0D") => Some('\r'),
+            Some("0A") => Some('\n'),
+            Some("20") => Some(' '),
+            Some("09") => Some('\t'),
+            _ => None,
+        };
+        out.push(c.unwrap_or('%'));
+        rest = &rest[i + if c.is_some() { 3 } else { 1 }..];
+    }
+    out.push_str(rest);
+    out
+}
 
-    // Header line
-    let header = lines.next().ok_or(ParseError::MissingHeader)?;
+/// Split off the first line, without its `\n` or `\r\n`.
+fn line(text: &str) -> (&str, &str) {
+    let (line, rest) = text.split_once('\n').unwrap_or((text, ""));
+    (line.strip_suffix('\r').unwrap_or(line), rest)
+}
+
+fn set<T>(slot: &mut Option<T>, value: T, key: &str) -> Result<(), ParseError> {
+    match slot.replace(value) {
+        None => Ok(()),
+        Some(_) => Err(ParseError::DuplicateHeader(key.to_string())),
+    }
+}
+
+fn address(value: &str) -> Result<Address, ParseError> {
+    unescape(value)
+        .parse()
+        .map_err(|_| ParseError::InvalidAddress(value.to_string()))
+}
+
+/// Parse a text-format I2I message.
+///
+/// Everything after the first blank line is the body, byte for byte. Unknown
+/// `Key: value` headers are ignored; repeated known headers are an error.
+pub fn parse_message(text: &str) -> Result<I2IMessage, ParseError> {
+    let (header, mut rest) = line(text.trim_start());
     if header.trim() != "I2I/1.0" {
         return Err(ParseError::MissingHeader);
     }
@@ -37,49 +80,30 @@ pub fn parse_message(text: &str) -> Result<I2IMessage, ParseError> {
     let mut message_id: Option<String> = None;
     let mut payload_type: Option<PayloadType> = None;
 
-    // Parse header fields until blank line
-    for line in &mut lines {
-        let line = line.trim();
-        if line.is_empty() {
+    // Header fields until the blank line
+    while !rest.is_empty() {
+        let (text, after) = line(rest);
+        rest = after;
+        if text.trim().is_empty() {
             break;
         }
-        if let Some((key, value)) = line.split_once(':') {
-            let key = key.trim();
-            let value = value.trim();
-            match key {
-                "From" => {
-                    from = Some(
-                        value
-                            .parse()
-                            .map_err(|_| ParseError::InvalidAddress(value.to_string()))?,
-                    );
-                }
-                "To" => {
-                    to = Some(
-                        value
-                            .parse()
-                            .map_err(|_| ParseError::InvalidAddress(value.to_string()))?,
-                    );
-                }
-                "Reply-To" => {
-                    reply_to = Some(
-                        value
-                            .parse()
-                            .map_err(|_| ParseError::InvalidAddress(value.to_string()))?,
-                    );
-                }
-                "Message-Id" => {
-                    message_id = Some(value.to_string());
-                }
-                "Payload-Type" => {
-                    payload_type = Some(
-                        value
-                            .parse()
-                            .map_err(|_| ParseError::InvalidPayloadType(value.to_string()))?,
-                    );
-                }
-                _ => {} // ignore unknown headers
+        let (key, value) = text
+            .split_once(':')
+            .ok_or_else(|| ParseError::InvalidHeader(text.to_string()))?;
+        let key = key.trim();
+        let value = value.trim_matches([' ', '\t']);
+        match key {
+            "From" => set(&mut from, address(value)?, key)?,
+            "To" => set(&mut to, address(value)?, key)?,
+            "Reply-To" => set(&mut reply_to, address(value)?, key)?,
+            "Message-Id" if !value.is_empty() => set(&mut message_id, unescape(value), key)?,
+            "Payload-Type" => {
+                let kind = value
+                    .parse()
+                    .map_err(|_| ParseError::InvalidPayloadType(value.to_string()))?;
+                set(&mut payload_type, kind, key)?
             }
+            _ => {} // ignore unknown headers
         }
     }
 
@@ -88,16 +112,13 @@ pub fn parse_message(text: &str) -> Result<I2IMessage, ParseError> {
     let message_id = message_id.ok_or(ParseError::MissingMessageId)?;
     let payload_type = payload_type.ok_or(ParseError::MissingPayloadType)?;
 
-    // Remainder is body
-    let body: String = lines.collect::<Vec<_>>().join("\n");
-
     let envelope = RoutingEnvelope {
         from,
         to,
         reply_to,
         message_id,
     };
-    let payload = Payload::new(payload_type, body);
+    let payload = Payload::new(payload_type, rest);
 
     Ok(I2IMessage::new(envelope, payload))
 }
@@ -128,7 +149,8 @@ mod tests {
 
     #[test]
     fn parse_broadcast() {
-        let text = "I2I/1.0\r\nFrom: agent:x\r\nTo: all\r\nMessage-Id: m3\r\nPayload-Type: PONG\r\n\r\n";
+        let text =
+            "I2I/1.0\r\nFrom: agent:x\r\nTo: all\r\nMessage-Id: m3\r\nPayload-Type: PONG\r\n\r\n";
         let msg = parse_message(text).unwrap();
         assert_eq!(msg.envelope.to, Address::All);
         assert_eq!(msg.envelope.routing_mode(), RoutingMode::Broadcast);
@@ -155,6 +177,9 @@ mod tests {
     #[test]
     fn parse_invalid_payload_type() {
         let text = "I2I/1.0\r\nFrom: agent:a\r\nTo: agent:b\r\nMessage-Id: m\r\nPayload-Type: BOGUS\r\n\r\n";
-        assert!(matches!(parse_message(text), Err(ParseError::InvalidPayloadType(_))));
+        assert!(matches!(
+            parse_message(text),
+            Err(ParseError::InvalidPayloadType(_))
+        ));
     }
 }

@@ -1,6 +1,6 @@
 use crate::envelope::{Address, RoutingEnvelope};
-use crate::payload::Payload;
 use crate::parser::ParseError;
+use crate::payload::Payload;
 
 /// Protocol version.
 pub const PROTOCOL_HEADER: &str = "I2I/1.0";
@@ -17,16 +17,18 @@ impl I2IMessage {
         Self { envelope, payload }
     }
 
-    /// Serialize to the text protocol format.
+    /// Serialize to the text protocol format. In header values, `%`, line
+    /// breaks and edge spaces or tabs are written as `%XX`. An empty address
+    /// name or message id gives text that does not parse.
     pub fn to_text(&self) -> String {
         let mut lines = Vec::new();
         lines.push(PROTOCOL_HEADER.to_string());
-        lines.push(format!("From: {}", self.envelope.from));
-        lines.push(format!("To: {}", self.envelope.to));
+        lines.push(format!("From: {}", escape(&self.envelope.from.to_string())));
+        lines.push(format!("To: {}", escape(&self.envelope.to.to_string())));
         if let Some(ref rt) = self.envelope.reply_to {
-            lines.push(format!("Reply-To: {rt}"));
+            lines.push(format!("Reply-To: {}", escape(&rt.to_string())));
         }
-        lines.push(format!("Message-Id: {}", self.envelope.message_id));
+        lines.push(format!("Message-Id: {}", escape(&self.envelope.message_id)));
         lines.push(format!("Payload-Type: {}", self.payload.payload_type));
         lines.push(String::new()); // blank line separator
         lines.push(self.payload.body.clone());
@@ -61,6 +63,22 @@ impl I2IMessage {
         let env = RoutingEnvelope::new(Address::Agent(from.into()), Address::All);
         Self::new(env, payload)
     }
+}
+
+fn escape(value: &str) -> String {
+    let last = value.len().saturating_sub(1);
+    let mut out = String::with_capacity(value.len());
+    for (i, c) in value.char_indices() {
+        match c {
+            '%' => out.push_str("%25"),
+            '\r' => out.push_str("%0D"),
+            '\n' => out.push_str("%0A"),
+            ' ' if i == 0 || i == last => out.push_str("%20"),
+            '\t' if i == 0 || i == last => out.push_str("%09"),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 impl serde::Serialize for I2IMessage {
@@ -119,25 +137,37 @@ mod tests {
     #[test]
     fn unicast_convenience() {
         let msg = I2IMessage::unicast("a", "b", Payload::ping());
-        assert_eq!(msg.envelope.routing_mode(), crate::envelope::RoutingMode::Unicast);
+        assert_eq!(
+            msg.envelope.routing_mode(),
+            crate::envelope::RoutingMode::Unicast
+        );
     }
 
     #[test]
     fn multicast_convenience() {
         let msg = I2IMessage::multicast("a", "grp", Payload::ping());
-        assert_eq!(msg.envelope.routing_mode(), crate::envelope::RoutingMode::Multicast);
+        assert_eq!(
+            msg.envelope.routing_mode(),
+            crate::envelope::RoutingMode::Multicast
+        );
     }
 
     #[test]
     fn anycast_convenience() {
         let msg = I2IMessage::anycast("a", "grp", Payload::ping());
-        assert_eq!(msg.envelope.routing_mode(), crate::envelope::RoutingMode::Anycast);
+        assert_eq!(
+            msg.envelope.routing_mode(),
+            crate::envelope::RoutingMode::Anycast
+        );
     }
 
     #[test]
     fn broadcast_convenience() {
         let msg = I2IMessage::broadcast("a", Payload::ping());
-        assert_eq!(msg.envelope.routing_mode(), crate::envelope::RoutingMode::Broadcast);
+        assert_eq!(
+            msg.envelope.routing_mode(),
+            crate::envelope::RoutingMode::Broadcast
+        );
     }
 
     #[test]
@@ -145,7 +175,10 @@ mod tests {
         let env = RoutingEnvelope::new(Address::Agent("a".into()), Address::Agent("b".into()))
             .with_reply_to(Address::Agent("c".into()))
             .with_message_id("msg-2");
-        let msg = I2IMessage::new(env, Payload::speech_act(crate::payload::SpeechActKind::Request, "do thing"));
+        let msg = I2IMessage::new(
+            env,
+            Payload::speech_act(crate::payload::SpeechActKind::Request, "do thing"),
+        );
         let text = msg.to_text();
         let back = I2IMessage::from_text(&text).unwrap();
         assert_eq!(back.envelope.reply_to, Some(Address::Agent("c".into())));

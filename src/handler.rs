@@ -12,6 +12,8 @@ pub trait I2IHandler: Send + Sync {
     fn on_pong(&self, msg: &I2IMessage);
 }
 
+const CAPABILITY_PREFIX: &str = "CAPABILITY_AD|";
+
 /// Router: routes messages based on addressing mode.
 pub struct Router {
     agent_id: String,
@@ -52,22 +54,35 @@ impl Router {
                 None
             }
             PayloadType::SpeechAct | PayloadType::CCUpdate | PayloadType::RoleChange => {
+                let ad = match (&msg.payload.payload_type, &msg.envelope.from) {
+                    (PayloadType::SpeechAct, Address::Agent(from)) => msg
+                        .payload
+                        .body
+                        .strip_prefix(CAPABILITY_PREFIX)
+                        .and_then(Capability::from_text_block)
+                        .map(|cap| (from, cap)),
+                    _ => None,
+                };
                 for h in &self.handlers {
-                    h.on_message(msg);
+                    match &ad {
+                        Some((from, cap)) => h.on_capability(from, cap),
+                        None => h.on_message(msg),
+                    }
                 }
                 None
             }
         }
     }
 
-    /// Build a reply to the given message.
+    /// Build a reply to the given message. It goes to the original's
+    /// `reply_to`, or else its sender; answers to it come back here.
     pub fn reply(&self, original: &I2IMessage, payload: Payload) -> I2IMessage {
-        let reply_to = original.envelope.reply_to.as_ref().unwrap_or(&original.envelope.from);
-        let env = RoutingEnvelope::new(
-            Address::Agent(self.agent_id.clone()),
-            reply_to.clone(),
-        )
-        .with_reply_to(original.envelope.from.clone());
+        let reply_to = original
+            .envelope
+            .reply_to
+            .as_ref()
+            .unwrap_or(&original.envelope.from);
+        let env = RoutingEnvelope::new(Address::Agent(self.agent_id.clone()), reply_to.clone());
         I2IMessage::new(env, payload)
     }
 
@@ -91,17 +106,23 @@ impl Router {
             .collect()
     }
 
-    /// Advertise capabilities to a transport peer.
+    /// Advertise capabilities to a transport peer. Fails if a value cannot be
+    /// written in the text block (see [`Capability::to_text_block`]).
     pub fn advertise_capabilities<T: Transport + ?Sized>(
         &self,
         transport: &T,
         target: &str,
     ) -> Result<(), crate::transport::TransportError> {
-        let body = format!("{:?}", self.capability);
+        let body = self.capability.to_text_block();
+        if Capability::from_text_block(&body).as_ref() != Some(&self.capability) {
+            return Err(crate::transport::TransportError::SendFailed(
+                "capability value cannot be written as text".into(),
+            ));
+        }
         let msg = I2IMessage::unicast(
             &self.agent_id,
             target,
-            Payload::new(PayloadType::SpeechAct, format!("CAPABILITY_AD|{body}")),
+            Payload::new(PayloadType::SpeechAct, format!("{CAPABILITY_PREFIX}{body}")),
         );
         transport.send(&msg)
     }
@@ -156,7 +177,10 @@ impl I2IHandler for CollectingHandler {
 
     fn on_ping(&self, msg: &I2IMessage) -> Option<I2IMessage> {
         let env = RoutingEnvelope::new(
-            Address::Agent("responder".into()),
+            match &msg.envelope.to {
+                Address::Agent(id) => Address::Agent(id.clone()),
+                _ => Address::Agent("responder".into()),
+            },
             msg.envelope.from.clone(),
         );
         Some(I2IMessage::new(env, Payload::pong()))
@@ -208,10 +232,8 @@ mod tests {
 
     #[test]
     fn router_negotiate() {
-        let cap_a = Capability::new().with_speech_acts(&[
-            SpeechActKind::Inform,
-            SpeechActKind::Request,
-        ]);
+        let cap_a =
+            Capability::new().with_speech_acts(&[SpeechActKind::Inform, SpeechActKind::Request]);
         let router = Router::new("a", cap_a);
         let cap_b = Capability::new().with_speech_acts(&[SpeechActKind::Inform]);
         let shared = router.negotiate(&cap_b);
