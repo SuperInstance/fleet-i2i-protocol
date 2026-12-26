@@ -34,7 +34,9 @@ fn text_round_trip_keeps_every_byte() {
             (seed >> 33) as usize
         };
         let n = min + next() % 8;
-        (0..n).map(|_| alphabet[next() % alphabet.len()]).collect::<String>()
+        (0..n)
+            .map(|_| alphabet[next() % alphabet.len()])
+            .collect::<String>()
     };
     for _ in 0..500 {
         let mut m = msg(&word(1), &word(1), &word(0));

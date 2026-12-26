@@ -1,6 +1,6 @@
 use crate::envelope::{Address, RoutingEnvelope};
-use crate::payload::Payload;
 use crate::parser::ParseError;
+use crate::payload::Payload;
 
 /// Protocol version.
 pub const PROTOCOL_HEADER: &str = "I2I/1.0";
@@ -137,25 +137,37 @@ mod tests {
     #[test]
     fn unicast_convenience() {
         let msg = I2IMessage::unicast("a", "b", Payload::ping());
-        assert_eq!(msg.envelope.routing_mode(), crate::envelope::RoutingMode::Unicast);
+        assert_eq!(
+            msg.envelope.routing_mode(),
+            crate::envelope::RoutingMode::Unicast
+        );
     }
 
     #[test]
     fn multicast_convenience() {
         let msg = I2IMessage::multicast("a", "grp", Payload::ping());
-        assert_eq!(msg.envelope.routing_mode(), crate::envelope::RoutingMode::Multicast);
+        assert_eq!(
+            msg.envelope.routing_mode(),
+            crate::envelope::RoutingMode::Multicast
+        );
     }
 
     #[test]
     fn anycast_convenience() {
         let msg = I2IMessage::anycast("a", "grp", Payload::ping());
-        assert_eq!(msg.envelope.routing_mode(), crate::envelope::RoutingMode::Anycast);
+        assert_eq!(
+            msg.envelope.routing_mode(),
+            crate::envelope::RoutingMode::Anycast
+        );
     }
 
     #[test]
     fn broadcast_convenience() {
         let msg = I2IMessage::broadcast("a", Payload::ping());
-        assert_eq!(msg.envelope.routing_mode(), crate::envelope::RoutingMode::Broadcast);
+        assert_eq!(
+            msg.envelope.routing_mode(),
+            crate::envelope::RoutingMode::Broadcast
+        );
     }
 
     #[test]
@@ -163,7 +175,10 @@ mod tests {
         let env = RoutingEnvelope::new(Address::Agent("a".into()), Address::Agent("b".into()))
             .with_reply_to(Address::Agent("c".into()))
             .with_message_id("msg-2");
-        let msg = I2IMessage::new(env, Payload::speech_act(crate::payload::SpeechActKind::Request, "do thing"));
+        let msg = I2IMessage::new(
+            env,
+            Payload::speech_act(crate::payload::SpeechActKind::Request, "do thing"),
+        );
         let text = msg.to_text();
         let back = I2IMessage::from_text(&text).unwrap();
         assert_eq!(back.envelope.reply_to, Some(Address::Agent("c".into())));

@@ -75,7 +75,8 @@ impl Capability {
         if lines.next()? != "}" || lines.next().is_some() {
             return None;
         }
-        let plain = |v: &&str| !v.is_empty() && v.trim() == *v && !v.contains([',', '[', ']', '\r']);
+        let plain =
+            |v: &&str| !v.is_empty() && v.trim() == *v && !v.contains([',', '[', ']', '\r']);
         if !cc.iter().chain(&roles).all(plain) {
             return None;
         }

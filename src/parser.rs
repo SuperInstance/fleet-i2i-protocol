@@ -149,7 +149,8 @@ mod tests {
 
     #[test]
     fn parse_broadcast() {
-        let text = "I2I/1.0\r\nFrom: agent:x\r\nTo: all\r\nMessage-Id: m3\r\nPayload-Type: PONG\r\n\r\n";
+        let text =
+            "I2I/1.0\r\nFrom: agent:x\r\nTo: all\r\nMessage-Id: m3\r\nPayload-Type: PONG\r\n\r\n";
         let msg = parse_message(text).unwrap();
         assert_eq!(msg.envelope.to, Address::All);
         assert_eq!(msg.envelope.routing_mode(), RoutingMode::Broadcast);
@@ -176,6 +177,9 @@ mod tests {
     #[test]
     fn parse_invalid_payload_type() {
         let text = "I2I/1.0\r\nFrom: agent:a\r\nTo: agent:b\r\nMessage-Id: m\r\nPayload-Type: BOGUS\r\n\r\n";
-        assert!(matches!(parse_message(text), Err(ParseError::InvalidPayloadType(_))));
+        assert!(matches!(
+            parse_message(text),
+            Err(ParseError::InvalidPayloadType(_))
+        ));
     }
 }

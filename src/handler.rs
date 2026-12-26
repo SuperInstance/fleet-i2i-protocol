@@ -77,11 +77,12 @@ impl Router {
     /// Build a reply to the given message. It goes to the original's
     /// `reply_to`, or else its sender; answers to it come back here.
     pub fn reply(&self, original: &I2IMessage, payload: Payload) -> I2IMessage {
-        let reply_to = original.envelope.reply_to.as_ref().unwrap_or(&original.envelope.from);
-        let env = RoutingEnvelope::new(
-            Address::Agent(self.agent_id.clone()),
-            reply_to.clone(),
-        );
+        let reply_to = original
+            .envelope
+            .reply_to
+            .as_ref()
+            .unwrap_or(&original.envelope.from);
+        let env = RoutingEnvelope::new(Address::Agent(self.agent_id.clone()), reply_to.clone());
         I2IMessage::new(env, payload)
     }
 
@@ -231,10 +232,8 @@ mod tests {
 
     #[test]
     fn router_negotiate() {
-        let cap_a = Capability::new().with_speech_acts(&[
-            SpeechActKind::Inform,
-            SpeechActKind::Request,
-        ]);
+        let cap_a =
+            Capability::new().with_speech_acts(&[SpeechActKind::Inform, SpeechActKind::Request]);
         let router = Router::new("a", cap_a);
         let cap_b = Capability::new().with_speech_acts(&[SpeechActKind::Inform]);
         let shared = router.negotiate(&cap_b);
