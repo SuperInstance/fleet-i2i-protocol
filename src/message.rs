@@ -17,16 +17,18 @@ impl I2IMessage {
         Self { envelope, payload }
     }
 
-    /// Serialize to the text protocol format.
+    /// Serialize to the text protocol format. In header values, `%`, line
+    /// breaks and edge spaces or tabs are written as `%XX`. An empty address
+    /// name or message id gives text that does not parse.
     pub fn to_text(&self) -> String {
         let mut lines = Vec::new();
         lines.push(PROTOCOL_HEADER.to_string());
-        lines.push(format!("From: {}", self.envelope.from));
-        lines.push(format!("To: {}", self.envelope.to));
+        lines.push(format!("From: {}", escape(&self.envelope.from.to_string())));
+        lines.push(format!("To: {}", escape(&self.envelope.to.to_string())));
         if let Some(ref rt) = self.envelope.reply_to {
-            lines.push(format!("Reply-To: {rt}"));
+            lines.push(format!("Reply-To: {}", escape(&rt.to_string())));
         }
-        lines.push(format!("Message-Id: {}", self.envelope.message_id));
+        lines.push(format!("Message-Id: {}", escape(&self.envelope.message_id)));
         lines.push(format!("Payload-Type: {}", self.payload.payload_type));
         lines.push(String::new()); // blank line separator
         lines.push(self.payload.body.clone());
@@ -61,6 +63,22 @@ impl I2IMessage {
         let env = RoutingEnvelope::new(Address::Agent(from.into()), Address::All);
         Self::new(env, payload)
     }
+}
+
+fn escape(value: &str) -> String {
+    let last = value.len().saturating_sub(1);
+    let mut out = String::with_capacity(value.len());
+    for (i, c) in value.char_indices() {
+        match c {
+            '%' => out.push_str("%25"),
+            '\r' => out.push_str("%0D"),
+            '\n' => out.push_str("%0A"),
+            ' ' if i == 0 || i == last => out.push_str("%20"),
+            '\t' if i == 0 || i == last => out.push_str("%09"),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 impl serde::Serialize for I2IMessage {

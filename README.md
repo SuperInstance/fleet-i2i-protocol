@@ -10,136 +10,96 @@ Most agent communication frameworks use RPC or shared memory. I2I uses **bottles
 
 - **Human-readable**: Open any bottle in a text editor and understand exactly what's happening
 - **Debuggable**: Dump the message log and grep for what you need
-- **Transport-agnostic**: Works over files, HTTP, WebSockets, or in-memory
+- **Transport-agnostic**: the messages are plain text. Only an in-memory transport is included; files, HTTP or sockets are yours to add
 - **Speech-act aware**: Messages carry intent (inform, request, promise) — not just data
 
 The Forgemaster and Oracle2 agents use this protocol to coordinate builds, exchange experiment results, and negotiate architecture decisions via text files in a shared directory.
+
+## Install
+
+```toml
+[dependencies]
+fleet-i2i-protocol = "0.2"
+```
 
 ## Protocol Format
 
 An I2I message looks like this:
 
-```
+```text
 I2I/1.0
 From: agent:forgemaster
 To: agent:oracle2
 Message-Id: bottle-20260608-001
 Payload-Type: SPEECH_ACT
-Speech-Act: INFORM
-CC: conservation-law
 
-The fleet build completed 42 crates. All conservation laws verified.
+INFORM|The fleet build completed 42 crates.
 ```
 
-The parser handles the full format including Reply-To, CC fields, and structured payloads.
+Headers end at the first blank line; the rest is the body, kept byte for byte.
+`Reply-To` is optional. Other headers are ignored and not kept.
 
 ## Quick Start
 
 ```rust
 use fleet_i2i_protocol::*;
-use fleet_i2i_protocol::payload::{Payload, SpeechActKind};
 
-// Create a message
-let envelope = RoutingEnvelope::new(
-    Address::Agent("forgemaster".into()),
-    Address::Agent("oracle2".into()),
-    RoutingMode::Direct,
-);
+let payload = Payload::speech_act(SpeechActKind::Inform, "Build complete.");
+let msg = I2IMessage::unicast("forgemaster", "oracle2", payload);
 
-let payload = Payload::speech_act(
-    SpeechActKind::Inform,
-    "Build complete. 42 crates published.",
-);
-
-let msg = I2IMessage::new(envelope, payload);
-
-// Serialize to text (for file/HTTP transport)
+// Serialize to text, and parse it back
 let text = msg.to_text();
-println!("{}", text);
-
-// Parse back from text
-let parsed = fleet_i2i_protocol::parser::parse_message(&text).unwrap();
-assert_eq!(parsed, msg);
+assert_eq!(I2IMessage::from_text(&text).unwrap(), msg);
 ```
 
 ## Tutorial: Two Agents Talking
 
 ```rust
 use fleet_i2i_protocol::*;
-use fleet_i2i_protocol::payload::{Payload, SpeechActKind};
+use std::sync::Arc;
 
-fn main() {
-    // Set up in-memory transport
-    let transport = InMemoryTransport::new("agent_a");
-    transport.register_peer("agent_b", InMemoryTransport::new("agent_b"));
+let a = InMemoryTransport::new("agent_a");
+let b = Arc::new(InMemoryTransport::new("agent_b"));
+a.add_peer("agent_b".into(), b.clone());
 
-    // Agent A sends a request
-    let request = I2IMessage::new(
-        RoutingEnvelope::new(
-            Address::Agent("agent_a".into()),
-            Address::Agent("agent_b".into()),
-            RoutingMode::Direct,
-        ),
-        Payload::speech_act(SpeechActKind::Request, "Run build wave 3"),
-    );
-    transport.send(&request).unwrap();
+let request = I2IMessage::unicast(
+    "agent_a",
+    "agent_b",
+    Payload::speech_act(SpeechActKind::Request, "Run build wave 3"),
+);
+a.send(&request).unwrap();
 
-    // Agent B receives and replies
-    let peer = transport.get_peer("agent_b").unwrap();
-    let received = peer.receive().unwrap().unwrap();
-    println!("Agent B got: {:?}", received.payload.body);
-
-    let reply = I2IMessage::new(
-        RoutingEnvelope::new(
-            Address::Agent("agent_b".into()),
-            Address::Agent("agent_a".into()),
-            RoutingMode::Direct,
-        ).with_reply_to(received.envelope.message_id.clone()),
-        Payload::speech_act(SpeechActKind::Promise, "Wave 3 started. ETA 10 min."),
-    );
-    // In real code, agent_b's transport sends the reply
-}
+let received = b.receive().unwrap().unwrap();
+let router = Router::new("agent_b", Capability::new());
+let reply = router.reply(
+    &received,
+    Payload::speech_act(SpeechActKind::Promise, "Wave 3 started."),
+);
+assert_eq!(reply.envelope.to, Address::Agent("agent_a".into()));
 ```
 
 ## Tutorial: Group Messaging
 
 ```rust
 use fleet_i2i_protocol::*;
-use fleet_i2i_protocol::payload::PayloadType;
+use std::sync::Arc;
 
-fn main() {
-    let transport = InMemoryTransport::new("conductor");
-
-    // Register a build group
-    transport.create_group("builders", &["builder_a", "builder_b", "builder_c"]);
-
-    // Broadcast to all builders
-    let broadcast = I2IMessage::new(
-        RoutingEnvelope::new(
-            Address::Agent("conductor".into()),
-            Address::All,
-            RoutingMode::Broadcast,
-        ),
-        Payload::new(PayloadType::CCUpdate, "conservation_threshold=0.95"),
-    );
-    transport.broadcast(&broadcast).unwrap();
-
-    // Multicast to a specific group
-    let multicast = I2IMessage::new(
-        RoutingEnvelope::new(
-            Address::Agent("conductor".into()),
-            Address::Group("builders".into()),
-            RoutingMode::Multicast,
-        ),
-        Payload::new(PayloadType::RoleChange, "role=build-agent"),
-    );
-    transport.multicast("builders", &multicast).unwrap();
+let conductor = InMemoryTransport::new("conductor");
+for name in ["builder_a", "builder_b"] {
+    conductor.add_peer(name.into(), Arc::new(InMemoryTransport::new(name)));
+    conductor.join_group("builders", name);
 }
+
+let update = I2IMessage::multicast("conductor", "builders", Payload::cc_update("threshold=0.95"));
+conductor.multicast("builders", &update).unwrap();
+conductor.broadcast(&update).unwrap();
+// `any:builders` goes to one member
+conductor.send(&I2IMessage::anycast("conductor", "builders", Payload::ping())).unwrap();
 ```
 
 ## Architecture
 
-```
+```text
 fleet-i2i-protocol
 ├── src/
 │   ├── lib.rs          # Module declarations + re-exports
@@ -157,7 +117,7 @@ fleet-i2i-protocol
 
 ### Message Flow
 
-```
+```text
 Agent A                    Transport                    Agent B
   │                           │                           │
   ├── I2IMessage ──────────►  │                           │
@@ -182,10 +142,10 @@ Agent A                    Transport                    Agent B
 
 | Type | Purpose | Example Body |
 |------|---------|--------------|
-| `SpeechAct` | Agent communication with intent | "INFORM: Build complete" |
+| `SpeechAct` | Agent communication with intent | "INFORM\|Build complete" |
 | `CCUpdate` | Commitment condition change | "threshold=0.95" |
 | `RoleChange` | Role assignment | "role=build-agent" |
-| `Ping`/`Pong` | Connectivity check | "ping" |
+| `Ping`/`Pong` | Connectivity check | "" |
 
 ### Speech Acts
 
@@ -194,37 +154,6 @@ Following Speech Act Theory (Austin/Searle), messages carry **intent**:
 - `Request`: Ask for action ("Run build wave 3")
 - `Promise`: Commit to future action ("Wave 3 will finish by midnight")
 - `Declare`: Make something true ("This crate is now published")
-
-## API Reference
-
-### Creating Messages
-
-```rust
-let msg = I2IMessage::new(envelope, payload);
-let text = msg.to_text();                          // Serialize
-let parsed = parser::parse_message(&text)?;        // Deserialize
-```
-
-### Routing
-
-```rust
-let envelope = RoutingEnvelope::new(from, to, mode)
-    .with_reply_to(message_id);                   // For reply chains
-
-let router = Router::new("my-agent", capability);
-router.register_handler(handler);
-router.route(&msg);                                // Dispatch to handlers
-```
-
-### Transport
-
-```rust
-let t = InMemoryTransport::new("agent_id");
-t.register_peer("other", peer_transport);
-t.send(&msg)?;                                     // Unicast
-t.broadcast(&msg)?;                                // All agents
-t.multicast("group", &msg)?;                       // Group members
-```
 
 ## Ecosystem Role
 
@@ -244,7 +173,12 @@ I2I is the backbone of agent coordination in SuperInstance:
 | Broadcast/Multicast | ✅ | ❌ | ❌ |
 | Capability discovery | ✅ | ✅ | ✅ |
 | In-memory transport | ✅ | ❌ | ❌ |
-| File-based transport | ✅ (bottles) | ❌ | ❌ |
+| File-based transport | ❌ (bring your own) | ❌ | ❌ |
+
+## Version history
+
+- 0.2.0: see CHANGELOG.md and crates.io.
+- 0.1.0: see crates.io.
 
 ## License
 

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use crate::envelope::Address;
@@ -24,7 +24,7 @@ pub enum TransportError {
 
 /// In-memory transport for testing and local-only setups.
 pub struct InMemoryTransport {
-    inbox: Arc<Mutex<Vec<I2IMessage>>>,
+    inbox: Arc<Mutex<VecDeque<I2IMessage>>>,
     peers: Arc<Mutex<HashMap<String, Arc<InMemoryTransport>>>>,
     groups: Arc<Mutex<HashMap<String, Vec<String>>>>,
     agent_id: String,
@@ -33,7 +33,7 @@ pub struct InMemoryTransport {
 impl InMemoryTransport {
     pub fn new(agent_id: &str) -> Self {
         Self {
-            inbox: Arc::new(Mutex::new(Vec::new())),
+            inbox: Arc::new(Mutex::new(VecDeque::new())),
             peers: Arc::new(Mutex::new(HashMap::new())),
             groups: Arc::new(Mutex::new(HashMap::new())),
             agent_id: agent_id.to_string(),
@@ -51,17 +51,16 @@ impl InMemoryTransport {
 
     /// Register an agent as a member of a group.
     pub fn join_group(&self, group: &str, agent_id: &str) {
-        self.groups
-            .lock()
-            .unwrap()
-            .entry(group.to_string())
-            .or_default()
-            .push(agent_id.to_string());
+        let mut groups = self.groups.lock().unwrap();
+        let members = groups.entry(group.to_string()).or_default();
+        if !members.iter().any(|m| m == agent_id) {
+            members.push(agent_id.to_string());
+        }
     }
 
     /// Directly inject a message into the inbox.
     pub fn inject(&self, msg: I2IMessage) {
-        self.inbox.lock().unwrap().push(msg);
+        self.inbox.lock().unwrap().push_back(msg);
     }
 
     pub fn inbox_len(&self) -> usize {
@@ -73,6 +72,18 @@ impl Transport for InMemoryTransport {
     fn send(&self, msg: &I2IMessage) -> Result<(), TransportError> {
         let target_id = match &msg.envelope.to {
             Address::Agent(id) => id.clone(),
+            // Anycast: the first member, in joining order, that is a peer.
+            Address::Any(group) => {
+                let groups = self.groups.lock().unwrap();
+                let peers = self.peers.lock().unwrap();
+                groups
+                    .get(group)
+                    .and_then(|m| m.iter().find(|id| peers.contains_key(*id)))
+                    .cloned()
+                    .ok_or_else(|| {
+                        TransportError::SendFailed(format!("no reachable member: {group}"))
+                    })?
+            }
             _ => return Err(TransportError::SendFailed("use broadcast/multicast".into())),
         };
         let peers = self.peers.lock().unwrap();
@@ -85,12 +96,12 @@ impl Transport for InMemoryTransport {
 
     fn receive(&self) -> Result<Option<I2IMessage>, TransportError> {
         let mut inbox = self.inbox.lock().unwrap();
-        Ok(inbox.pop())
+        Ok(inbox.pop_front())
     }
 
     fn broadcast(&self, msg: &I2IMessage) -> Result<(), TransportError> {
         let peers = self.peers.lock().unwrap();
-        for (_, peer) in peers.iter() {
+        for peer in peers.values() {
             peer.inject(msg.clone());
         }
         Ok(())
@@ -102,10 +113,14 @@ impl Transport for InMemoryTransport {
             .get(group)
             .ok_or_else(|| TransportError::SendFailed(format!("unknown group: {group}")))?;
         let peers = self.peers.lock().unwrap();
+        // Deliver to all members or to none.
+        if let Some(missing) = members.iter().find(|id| !peers.contains_key(*id)) {
+            return Err(TransportError::SendFailed(format!(
+                "group member is not a peer: {missing}"
+            )));
+        }
         for member_id in members {
-            if let Some(peer) = peers.get(member_id) {
-                peer.inject(msg.clone());
-            }
+            peers[member_id].inject(msg.clone());
         }
         Ok(())
     }

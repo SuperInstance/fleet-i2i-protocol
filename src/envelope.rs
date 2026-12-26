@@ -34,6 +34,9 @@ impl std::str::FromStr for Address {
         let (prefix, value) = s
             .split_once(':')
             .ok_or_else(|| EnvelopeError::InvalidAddress(s.to_string()))?;
+        if value.is_empty() {
+            return Err(EnvelopeError::InvalidAddress(s.to_string()));
+        }
         match prefix {
             "agent" => Ok(Address::Agent(value.to_string())),
             "group" => Ok(Address::Group(value.to_string())),

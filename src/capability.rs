@@ -50,7 +50,55 @@ impl Capability {
             .all(|act| self.supports_speech_act(act))
     }
 
+    /// Read a block written by [`to_text_block`](Self::to_text_block).
+    /// Returns `None` for anything else.
+    pub fn from_text_block(text: &str) -> Option<Self> {
+        let mut lines = text.split('\n');
+        if lines.next()? != "CAPABILITY {" {
+            return None;
+        }
+        let mut list = |key: &str| -> Option<Vec<&str>> {
+            let inner = lines
+                .next()?
+                .strip_prefix("  ")?
+                .strip_prefix(key)?
+                .strip_prefix(": [")?
+                .strip_suffix(']')?;
+            if inner.is_empty() {
+                return Some(Vec::new());
+            }
+            Some(inner.split(", ").collect())
+        };
+        let acts = list("speech_acts")?;
+        let cc = list("cc_values")?;
+        let roles = list("roles")?;
+        if lines.next()? != "}" || lines.next().is_some() {
+            return None;
+        }
+        let plain = |v: &&str| !v.is_empty() && v.trim() == *v && !v.contains([',', '[', ']', '\r']);
+        if !cc.iter().chain(&roles).all(plain) {
+            return None;
+        }
+        let acts = acts
+            .into_iter()
+            .map(|a| {
+                use SpeechActKind::*;
+                [Inform, Request, Promise, Declare, Prohibit, Permit]
+                    .into_iter()
+                    .find(|k| k.to_string() == a)
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(
+            Self::new()
+                .with_speech_acts(&acts)
+                .with_cc_values(&cc)
+                .with_roles(&roles),
+        )
+    }
+
     /// Serialize to the text protocol CAPABILITY block format.
+    /// Values holding commas, brackets, line breaks or edge spaces, and empty
+    /// values, do not read back.
     pub fn to_text_block(&self) -> String {
         let mut lines = Vec::new();
         lines.push("CAPABILITY {".to_string());
